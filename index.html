@@ -2970,11 +2970,33 @@ function renderAgenda() {
     </div>`;
   });
 
-  turnos.forEach(t => {
+  // Reparto en columnas: si dos turnos se enciman, ninguno tapa al otro
+  const vis = turnos
+    .filter(t => TRATS[t.trat] && allSlots.indexOf(t.hora) !== -1)
+    .map(t => ({ t, ini: t.hora, fin: t.hora + TRATS[t.trat].dur, col: 0, cols: 1 }))
+    .sort((a, b) => a.ini - b.ini || a.fin - b.fin);
+  const grupos = [];
+  vis.forEach(v => {
+    const g = grupos[grupos.length - 1];
+    if (g && v.ini < g.fin) { g.items.push(v); g.fin = Math.max(g.fin, v.fin); }
+    else grupos.push({ items: [v], fin: v.fin });
+  });
+  grupos.forEach(g => {
+    const finCol = [];
+    g.items.forEach(v => {
+      let c = finCol.findIndex(f => f <= v.ini);
+      if (c === -1) c = finCol.length;
+      finCol[c] = v.fin;
+      v.col = c;
+    });
+    g.items.forEach(v => { v.cols = finCol.length; });
+  });
+
+  html += `<div style="position:absolute;top:0;left:3.75rem;right:0;bottom:0;">`;
+  vis.forEach(v => {
+    const t = v.t;
     const tObj = TRATS[t.trat];
-    if (!tObj) return;
     const slotIdx = allSlots.indexOf(t.hora);
-    if (slotIdx === -1) return;
     const durSlots = Math.max(1, Math.ceil(tObj.dur / 30));
     const topPx = slotIdx * SLOT_H;
     const heightPx = durSlots * SLOT_H - 4;
@@ -2982,21 +3004,47 @@ function renderAgenda() {
     const tono = t.noAsistio ? 'bad' : paid ? 'ok' : 'warn';
     const wpNum = waNumero(t.tel);
     const wpMsg = encodeURIComponent(generarMensajeRecordatorio(t.tratN, t.trat, fechaLarga(t.fecha), mStr(t.hora), t.zonas || [])).replace(/'/g, '%27');
-    const compacto = durSlots === 1;
-    html += `<div class="agenda-card" style="position:absolute;top:${topPx + 2}px;left:3.75rem;right:0;height:${heightPx}px;z-index:2;
-        background:var(--${tono}-bg);border-left:4px solid var(--${tono});border-radius:10px;overflow:hidden;
-        display:flex;${compacto ? 'align-items:center;gap:.5rem;padding:0 .35rem 0 .75rem;' : 'flex-direction:column;gap:.15rem;padding:.6rem .75rem;'}">
-      <button type="button" onclick="abrirEditarTurno('${t.id}')" style="all:unset;cursor:pointer;display:flex;${compacto ? 'align-items:center;gap:.6rem;flex:1;min-width:0;' : 'flex-direction:column;gap:.1rem;min-width:0;'}" aria-label="Editar turno de ${esc(t.nom)}">
-        <span style="font-size:.8rem;font-variant-numeric:lining-nums tabular-nums;color:var(--${tono});font-weight:500;white-space:nowrap;">${mStr(t.hora)}${compacto ? '' : ' – ' + mStr(t.hora + tObj.dur)}</span>
-        <span style="font-weight:500;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(t.nom)} ${esc(t.ape)}</span>
-        ${compacto ? '' : `<span style="font-size:.85rem;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(t.tratN)}</span>`}
-      </button>
-      <span style="display:flex;gap:.25rem;align-items:center;${compacto ? '' : 'margin-top:auto;'}">
-        <button type="button" class="icon-btn" style="width:2.25rem;height:2.25rem" onclick="accionSeña('${t.id}')" aria-label="${paid ? 'Marcar seña pendiente' : 'Marcar seña cobrada'}" title="${paid ? 'Seña cobrada' : 'Seña pendiente'}">${ic(paid ? 'check' : 'banknote')}</button>
-        <button type="button" class="icon-btn wa" style="width:2.25rem;height:2.25rem" onclick="abrirWAAdmin('${wpNum}','${wpMsg}')" aria-label="WhatsApp a ${esc(t.nom)}">${ic('message')}</button>
-      </span>
-    </div>`;
+    const estrecho = v.cols > 1;
+    const muyEstrecho = v.cols > 2;   // 3 o mas encimados: los botones no entran al lado de la hora
+    const compacto = !estrecho && durSlots === 1;
+    const anchoCol = 100 / v.cols;
+    const altoPx = muyEstrecho ? Math.max(heightPx, 68) : heightPx;
+    const pos = `top:${topPx + 2}px;left:${(anchoCol * v.col).toFixed(4)}%;width:calc(${anchoCol.toFixed(4)}% - 4px);height:${altoPx}px;`;
+    const btnPx = muyEstrecho ? '1.5rem' : estrecho ? '1.8rem' : '2.25rem';
+    const botonesSueltos = `<button type="button" class="icon-btn" style="width:${btnPx};height:${btnPx}" onclick="accionSeña('${t.id}')" aria-label="${paid ? 'Marcar seña pendiente' : 'Marcar seña cobrada'}" title="${paid ? 'Seña cobrada' : 'Seña pendiente'}">${ic(paid ? 'check' : 'banknote')}</button>
+        <button type="button" class="icon-btn wa" style="width:${btnPx};height:${btnPx}" onclick="abrirWAAdmin('${wpNum}','${wpMsg}')" aria-label="WhatsApp a ${esc(t.nom)}">${ic('message')}</button>
+      `;
+    const botones = `<span style="display:flex;gap:.25rem;align-items:center;flex:none;${!estrecho && !compacto ? 'margin-top:auto;' : ''}">${botonesSueltos}</span>`;
+    // En columna angosta solo la hora de inicio: el rango no entra y se cortaba
+    const colAncha = (window.innerWidth || 375) / v.cols >= 260;
+    const horaTxt = estrecho
+      ? (colAncha ? mStr(t.hora) + ' – ' + mStr(t.hora + tObj.dur) : mStr(t.hora))
+      : mStr(t.hora) + (compacto ? '' : ' – ' + mStr(t.hora + tObj.dur));
+    const base = `position:absolute;${pos}z-index:2;background:var(--${tono}-bg);border-left:4px solid var(--${tono});border-radius:10px;overflow:hidden;display:flex;`;
+
+    if (estrecho) {
+      const hora = `<span style="flex:1;min-width:0;font-size:.7rem;font-variant-numeric:lining-nums tabular-nums;color:var(--${tono});font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${horaTxt}</span>`;
+      const datos = `<button type="button" onclick="abrirEditarTurno('${t.id}')" style="all:unset;cursor:pointer;display:flex;flex-direction:column;gap:.05rem;min-width:0;flex:1;" aria-label="Editar turno de ${esc(t.nom)}">
+          <span style="font-size:${muyEstrecho ? '.8rem' : '.88rem'};font-weight:500;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;">${esc(t.nom)} ${esc(t.ape)}</span>
+          ${!muyEstrecho && heightPx >= 2 * SLOT_H - 4 ? `<span style="font-size:.78rem;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;">${esc(t.tratN)}</span>` : ''}
+        </button>`;
+      html += `<div class="agenda-card" style="${base}flex-direction:column;gap:.1rem;padding:.3rem .3rem .3rem .5rem;">
+        ${muyEstrecho
+          ? `<span style="display:flex;min-width:0;">${hora}</span>${datos}<span style="display:flex;gap:.15rem;align-items:center;flex:none;">${botonesSueltos}</span>`
+          : `<span style="display:flex;align-items:center;gap:.25rem;min-width:0;">${hora}${botones}</span>${datos}`}
+      </div>`;
+    } else {
+      html += `<div class="agenda-card" style="${base}${compacto ? 'align-items:center;gap:.5rem;padding:0 .35rem 0 .75rem;' : 'flex-direction:column;gap:.15rem;padding:.6rem .75rem;'}">
+        <button type="button" onclick="abrirEditarTurno('${t.id}')" style="all:unset;cursor:pointer;display:flex;${compacto ? 'align-items:center;gap:.6rem;flex:1;min-width:0;' : 'flex-direction:column;gap:.1rem;min-width:0;'}" aria-label="Editar turno de ${esc(t.nom)}">
+          <span style="font-size:.8rem;font-variant-numeric:lining-nums tabular-nums;color:var(--${tono});font-weight:500;white-space:nowrap;">${horaTxt}</span>
+          <span style="font-weight:500;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(t.nom)} ${esc(t.ape)}</span>
+          ${compacto ? '' : `<span style="font-size:.85rem;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(t.tratN)}</span>`}
+        </button>
+        ${botones}
+      </div>`;
+    }
   });
+  html += `</div>`;
 
   html += '</div>';
   document.getElementById('agenda-slots').innerHTML = banners + html;
