@@ -1364,6 +1364,26 @@ em, .it, .bk .note { font-style: normal; }
               </div>
               <div id="lista-bloqueos"></div>
             </section>
+
+            <section class="panel">
+              <h2 class="panel-title">Abrir horas de un día</h2>
+              <p class="muted small" style="margin-top:.35rem">Para un día suelto: si no vas a entrenar, o querés atender fuera del horario de siempre. Esas horas se habilitan en la web solo ese día; el horario del resto de la semana queda igual.</p>
+              <div class="form-grid" style="margin-top:1rem">
+                <div class="form-grid two">
+                  <div class="field"><label for="abr-fecha">Día</label><input type="date" class="input" id="abr-fecha"></div>
+                  <div class="field"><label for="abr-motivo">Motivo</label><input type="text" class="input" id="abr-motivo" placeholder="No entreno, turno extra..."></div>
+                </div>
+                <div class="form-grid two">
+                  <div class="field"><label for="abr-inicio">Desde</label><input type="time" class="input" id="abr-inicio"></div>
+                  <div class="field"><label for="abr-fin">Hasta</label><input type="time" class="input" id="abr-fin"></div>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:.5rem">
+                  <button type="button" class="btn btn-primary" onclick="abrirHorasDia()"><i data-ic="unlock"></i>Abrir esas horas</button>
+                  <button type="button" class="btn btn-ghost" onclick="verAperturas()">Ver días abiertos</button>
+                </div>
+              </div>
+              <div id="lista-aperturas"></div>
+            </section>
           </div>
 
           <section class="panel">
@@ -2389,15 +2409,35 @@ function getHorarioDia(diaSemana) {
   return h || null;
 }
 
+// Aperturas puntuales: horas habilitadas solo para una fecha, aunque el horario fijo las tape
+// (ej: un jueves que no hay entrenamiento). Viven en la tabla bloqueos con tipo 'abrir'.
+const esBloqueo = b => b.tipo !== 'abrir';
+const getAperturas = fecha => getBloqueos().filter(b =>
+  b.tipo === 'abrir' && b.fecha === fecha && b.hora_inicio != null && b.hora_fin != null);
+
+function unirRangos(lista) {
+  const r = lista.filter(x => x && Number(x[1]) > Number(x[0]))
+    .map(x => [Number(x[0]), Number(x[1])])
+    .sort((a, b) => a[0] - b[0]);
+  const out = [];
+  r.forEach(([a, b]) => {
+    const ult = out[out.length - 1];
+    if (ult && a <= ult[1]) ult[1] = Math.max(ult[1], b);
+    else out.push([a, b]);
+  });
+  return out;
+}
+
 function getHDIASespecial(fecha_str) {
   const fecha = new Date(fecha_str + 'T12:00');
   const diaSemana = fecha.getDay();
 
   // Los horarios del panel mandan; HDIAS queda como respaldo si no hay nada cargado
   const conf = getHorarioDia(diaSemana);
-  if (conf) return rangosDesdeHorario(conf);
+  const base = conf ? rangosDesdeHorario(conf) : (HDIAS[diaSemana] || []);
 
-  return HDIAS[diaSemana] || [];
+  const extra = getAperturas(fecha_str).map(a => [Number(a.hora_inicio), Number(a.hora_fin)]);
+  return extra.length ? unirRangos(base.concat(extra)) : base;
 }
 
 function renderHorarios() {
@@ -2809,7 +2849,7 @@ function cambiarTab(tab) {
     filtrarTurnos(filtroActual);
     if (!document.getElementById('papelera-wrap').hidden) renderPapelera();
   }
-  if (tab === 'agenda') { renderAgendaSemana(); renderAgenda(); renderHorariosEditor(); verBloqueos(); }
+  if (tab === 'agenda') { renderAgendaSemana(); renderAgenda(); renderHorariosEditor(); verBloqueos(); verAperturas(); }
   if (tab === 'tratamientos' || tab === 'ajustes') renderConfig();
   if (tab === 'clientas') renderClientas();
 }
@@ -3243,7 +3283,7 @@ function bloquearAgenda() {
 }
 
 function verBloqueos() {
-  const bloqueos = getBloqueos().slice().sort((a,b) => a.fecha.localeCompare(b.fecha));
+  const bloqueos = getBloqueos().filter(esBloqueo).sort((a,b) => a.fecha.localeCompare(b.fecha));
   const hoy = fISOlocal(new Date());
   const activos = bloqueos.filter(b => b.fecha >= hoy);
   const contenedor = document.getElementById('lista-bloqueos');
@@ -3260,6 +3300,72 @@ function verBloqueos() {
       <button type="button" class="icon-btn bad" onclick="desbloquear('${b.fecha}','${b.tipo}');renderAgendaSemana()" aria-label="Quitar bloqueo del ${fechaLarga(b.fecha)}">${ic('trash')}</button>
     </li>`;
   }).join('') + '</ul>';
+}
+
+function abrirHorasDia() {
+  const fecha  = document.getElementById('abr-fecha').value;
+  const hIni   = document.getElementById('abr-inicio').value;
+  const hFin   = document.getElementById('abr-fin').value;
+  const motivo = document.getElementById('abr-motivo').value.trim() || 'Horas abiertas';
+  if (!fecha || !hIni || !hFin) { alert('Elegí el día y desde qué hora hasta qué hora querés abrir'); return; }
+
+  const [hI, mI] = hIni.split(':').map(Number);
+  const [hF, mF] = hFin.split(':').map(Number);
+  const minIni = hI * 60 + mI;
+  const minFin = hF * 60 + mF;
+  if (minFin <= minIni) { alert('La hora de fin tiene que ser mayor que la de inicio'); return; }
+
+  const fila = { fecha, tipo: 'abrir', hora_inicio: minIni, hora_fin: minFin, motivo, at: new Date().toISOString() };
+  const mismo = b => b.fecha === fecha && b.tipo === 'abrir' && Number(b.hora_inicio) === minIni;
+  setBloqueos(getBloqueos().filter(b => !mismo(b)).concat([fila]));
+  sbDelete('bloqueos', 'fecha=eq.' + fecha + '&tipo=eq.abrir&hora_inicio=eq.' + minIni)
+    .then(() => sbInsert('bloqueos', [fila]))
+    .catch(()=>{});
+
+  // Un bloqueo del mismo día sigue mandando sobre las horas abiertas: avisarlo
+  const tapan = getBloqueos().filter(b => b.fecha === fecha && esBloqueo(b) && (
+    b.tipo === 'todo' ||
+    (b.tipo === 'mañana' && minIni < 13 * 60) ||
+    (b.tipo === 'tarde' && minFin > 13 * 60) ||
+    (b.tipo === 'rango' && b.hora_inicio != null && minIni < Number(b.hora_fin) && minFin > Number(b.hora_inicio))
+  ));
+  const aviso = tapan.length
+    ? '\n\nOjo: ese día tenés un bloqueo (' + tapan.map(b => b.motivo || b.tipo).join(', ') +
+      ') que sigue tapando parte de esas horas. Quitalo desde "Bloquear agenda" si también querés abrir eso.'
+    : '';
+  alert('✅ Abierto el ' + fecha + ' de ' + hIni + ' a ' + hFin + aviso);
+
+  document.getElementById('abr-fecha').value = '';
+  document.getElementById('abr-inicio').value = '';
+  document.getElementById('abr-fin').value = '';
+  document.getElementById('abr-motivo').value = '';
+  verAperturas();
+  renderAgendaSemana();
+  renderAgenda();
+}
+
+function verAperturas() {
+  const hoy = fISOlocal(new Date());
+  const aps = getBloqueos().filter(b => b.tipo === 'abrir' && b.fecha >= hoy)
+    .sort((a, b) => a.fecha.localeCompare(b.fecha) || Number(a.hora_inicio) - Number(b.hora_inicio));
+  const cont = document.getElementById('lista-aperturas');
+  if (!cont) return;
+  if (!aps.length) {
+    cont.innerHTML = '<p class="muted small" style="margin-top:1rem">No hay días con horas abiertas.</p>';
+    return;
+  }
+  cont.innerHTML = '<ul class="blq-list">' + aps.map(b => `<li class="blq-item">
+      <div><strong>${capital(fechaLarga(b.fecha))}</strong><span>Abierto ${mStr(Number(b.hora_inicio))}–${mStr(Number(b.hora_fin))}${b.motivo ? ' · ' + esc(b.motivo) : ''}</span></div>
+      <button type="button" class="icon-btn bad" onclick="quitarApertura('${b.fecha}',${Number(b.hora_inicio)})" aria-label="Quitar las horas abiertas del ${fechaLarga(b.fecha)}">${ic('trash')}</button>
+    </li>`).join('') + '</ul>';
+}
+
+function quitarApertura(fecha, ini) {
+  setBloqueos(getBloqueos().filter(b => !(b.fecha === fecha && b.tipo === 'abrir' && Number(b.hora_inicio) === ini)));
+  sbDelete('bloqueos', 'fecha=eq.' + fecha + '&tipo=eq.abrir&hora_inicio=eq.' + ini).catch(()=>{});
+  verAperturas();
+  renderAgendaSemana();
+  renderAgenda();
 }
 
 function desbloquear(fecha, tipo) {
@@ -4481,7 +4587,7 @@ function renderAgendaSemana() {
   const info = iso => {
     const turnos = getTurnos().filter(t => t.fecha === iso).sort((a, b) => a.hora - b.hora);
     const rangos = getHDIASespecial(iso);
-    const blqs = getBloqueos().filter(b => b.fecha === iso);
+    const blqs = getBloqueos().filter(b => b.fecha === iso && esBloqueo(b));
     return { turnos, rangos, blqs, todo: blqs.find(b => b.tipo === 'todo'), cerrado: !rangos.length };
   };
   const horario = i => {
