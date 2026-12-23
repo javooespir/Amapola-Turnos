@@ -519,6 +519,7 @@ select.input, select.dk-in, select.dk-in-dark, .country-select {
 .stat .label { font-size: 0.8rem; color: var(--muted); }
 .stat .value { font-family: var(--serif); font-size: clamp(1.9rem, 5vw, 2.3rem); line-height: 1; font-variant-numeric: lining-nums tabular-nums; overflow-wrap: anywhere; }
 .stat .link { font-size: 0.75rem; text-decoration: underline; text-underline-offset: 4px; opacity: 0.8; }
+.stat .sub { font-size: 0.75rem; line-height: 1.35; color: var(--muted); margin-top: -0.2rem; }
 .stat.hi { background: var(--wine); border-color: var(--wine); color: var(--cream); }
 .stat.hi .label { color: oklch(0.974 0.008 48 / 0.7); }
 button.stat { font: inherit; color: inherit; }
@@ -1820,6 +1821,26 @@ const hoyD = () => { const d=new Date(); d.setHours(0,0,0,0); return d; };
 const esDrenaje = k => ['dl','combo5','combo6','combo9','combo10'].includes(k);
 const montoEfectivo = t => t.noAsistio ? (t.señaPagada ? (Number(t.seña) || 10000) : 0) : (Number(t.precio) || 0);
 
+// Seña: plata que ya entró. Se descuenta de lo que falta cobrar y se imputa al mes
+// en que se cobró (turnos.sena_at). Sin esa fecha (turnos viejos), al mes del turno.
+const montoSeña = t => t.señaPagada ? (Number(t.seña) || 10000) : 0;
+const mesCobroSeña = t => {
+  if (!t.señaPagada) return null;
+  if (t.sena_at) return String(t.sena_at).substring(0, 7);
+  // Señas viejas, sin fecha de cobro: si el turno ya pasó, el mes del turno; si no, este mes
+  const hoy = fISOlocal(new Date());
+  return (t.fecha && t.fecha > hoy) ? hoy.substring(0, 7) : String(t.fecha || '').substring(0, 7);
+};
+
+// Guarda el estado de la seña y, si la columna existe, el día en que se cobró
+function sbGuardarSeña(id, pagada, cuando) {
+  const conFecha = { "señaPagada": pagada, sena_at: cuando || null };
+  const soloEstado = { "señaPagada": pagada };
+  return sbUpdate('turnos', id, conFecha)
+    .then(ok => ok ? true : sbUpdate('turnos', id, soloEstado))
+    .catch(() => sbUpdate('turnos', id, soloEstado).catch(() => false));
+}
+
 // Dirección del studio — se suma a todos los mensajes automáticos al cliente
 const DIRECCION_STUDIO = 'Atendemos en Besares 327 entre Lavalle y Olazábal. Es una casa al lado de un kiosco 🏠';
 
@@ -2882,14 +2903,27 @@ function renderEstadisticas() {
 
   // ── INGRESOS POR MES (solo días ya pasados) ──
   const porMes = {};
-  const mes = key => porMes[key] || (porMes[key] = { total: 0, count: 0, señas: 0, turnos: [], ventas: [], totalVentas: 0 });
+  const mes = key => porMes[key] || (porMes[key] = { total: 0, count: 0, señas: 0, turnos: [], ventas: [], totalVentas: 0, adelantos: [], totalAdelantos: 0 });
   todos.forEach(t => {
-    if (!t.fecha || t.fecha > hoyIso) return;
-    const m = mes(t.fecha.substring(0, 7));
-    m.total += montoEfectivo(t);
-    m.count++;
-    if (t.señaPagada) m.señas++;
-    m.turnos.push(t);
+    if (!t.fecha) return;
+    const pasado = t.fecha <= hoyIso;
+    const seña = montoSeña(t);
+    const mesTurno = t.fecha.substring(0, 7);
+    const mesSeña = mesCobroSeña(t);
+    // La seña va aparte cuando se cobró en otro mes, o cuando el turno todavía no pasó
+    const adelanto = seña > 0 && (mesSeña !== mesTurno || !pasado);
+
+    if (pasado) {
+      const m = mes(mesTurno);
+      m.total += montoEfectivo(t) - (adelanto ? seña : 0);
+      m.count++;
+      m.turnos.push(t);
+    }
+    if (seña > 0) {
+      const mc = mes(mesSeña);
+      mc.señas++;
+      if (adelanto) { mc.total += seña; mc.totalAdelantos += seña; mc.adelantos.push(t); }
+    }
   });
   (_ventasCache || []).forEach(v => {
     if (!v.fecha || v.fecha > hoyIso) return;
@@ -2910,6 +2944,10 @@ function renderEstadisticas() {
         const lineas = data.turnos.slice().sort((a,b) => b.fecha.localeCompare(a.fecha)).map(t => {
           const f = new Date(t.fecha + 'T12:00');
           return `<div class="line"><span>${DIAS_CORTO[f.getDay()]} ${f.getDate()} · ${esc(t.nom)} ${esc(t.ape)} · ${esc(t.tratN)}${t.noAsistio ? ' <span class="badge bad plain">no asistió</span>' : ''}</span><span>${fPeso(montoEfectivo(t))}</span></div>`;
+        }).join('') + data.adelantos.slice().sort((a,b) => b.fecha.localeCompare(a.fecha)).map(t => {
+          const f = new Date(t.fecha + 'T12:00');
+          const cuando = t.sena_at ? new Date(String(t.sena_at).substring(0, 10) + 'T12:00') : null;
+          return `<div class="line"><span>${cuando ? DIAS_CORTO[cuando.getDay()] + ' ' + cuando.getDate() + ' · ' : ''}Seña de ${esc(t.nom)} ${esc(t.ape)} · turno ${DIAS_CORTO[f.getDay()]} ${f.getDate()}/${f.getMonth() + 1}</span><span>${fPeso(montoSeña(t))}</span></div>`;
         }).join('') + data.ventas.slice().sort((a,b) => b.fecha.localeCompare(a.fecha)).map(v => {
           const f = new Date(v.fecha + 'T12:00');
           return `<div class="line"><span>${DIAS_CORTO[f.getDay()]} ${f.getDate()} · Venta: ${esc(v.producto)} · ${esc(v.clienta)}</span><span>${fPeso(Number(v.precio) || 0)}</span></div>`;
@@ -2923,7 +2961,8 @@ function renderEstadisticas() {
           <div class="month-meta">
             <span>${data.count} turno${data.count !== 1 ? 's' : ''}</span>
             <span>${data.señas} seña${data.señas !== 1 ? 's' : ''} cobrada${data.señas !== 1 ? 's' : ''}</span>
-            ${data.count > 0 ? `<span>Promedio ${fPeso(Math.round((data.total - data.totalVentas) / data.count))}</span>` : ''}
+            ${data.totalAdelantos ? `<span>${data.adelantos.length} seña${data.adelantos.length !== 1 ? 's' : ''} por adelantado · ${fPeso(data.totalAdelantos)}</span>` : ''}
+            ${data.count > 0 ? `<span>Promedio ${fPeso(Math.round((data.total - data.totalVentas - data.totalAdelantos) / data.count))}</span>` : ''}
             ${data.ventas.length ? `<span>${data.ventas.length} venta${data.ventas.length !== 1 ? 's' : ''} · ${fPeso(data.totalVentas)}</span>` : ''}
           </div>
           ${abierto ? `<div class="month-detail">${lineas}</div>` : ''}
@@ -3095,8 +3134,9 @@ function toggleSeñaPagadaAgenda(id) {
   const t = turnos.find(x => x.id === id);
   if (t) {
     t.señaPagada = !t.señaPagada;
+    t.sena_at = t.señaPagada ? (t.sena_at || fISOlocal(new Date())) : null;
     setTurnos(turnos);
-    sbUpdate('turnos', id, { "señaPagada": t.señaPagada }).catch(()=>{});
+    sbGuardarSeña(id, t.señaPagada, t.sena_at);
     if (t.señaPagada && t.email) {
       const fObj = new Date(t.fecha + 'T12:00');
       const DIAS3 = ['domingo','lunes','martes','miércoles','jueves','viernes','sábado'];
@@ -3650,8 +3690,9 @@ function toggleSeñaPagada(id) {
   const turno = turnos.find(t => t.id === id);
   if (turno) {
     turno.señaPagada = !turno.señaPagada;
+    turno.sena_at = turno.señaPagada ? (turno.sena_at || fISOlocal(new Date())) : null;
     setTurnos(turnos);
-    sbUpdate('turnos', id, { "señaPagada": turno.señaPagada }).catch(()=>{});
+    sbGuardarSeña(id, turno.señaPagada, turno.sena_at);
     // Mandar email al cliente cuando se confirma la seña
     if (turno.señaPagada && turno.email) {
       const fObj = new Date(turno.fecha + 'T12:00');
@@ -4446,8 +4487,9 @@ function setSeñaSinAviso(id, valor) {
   const t = turnos.find(x => x.id === id);
   if (!t) return;
   t.señaPagada = valor;
+  t.sena_at = valor ? (t.sena_at || fISOlocal(new Date())) : null;
   setTurnos(turnos);
-  sbUpdate('turnos', id, { "señaPagada": valor }).catch(() => {});
+  sbGuardarSeña(id, valor, t.sena_at);
   refrescarVista();
 }
 function accionNoAsistio(id) {
@@ -4486,7 +4528,9 @@ function renderResumen() {
   const pendientes = turnos.filter(t => t.fecha >= hoyIso && !t.señaPagada && !t.noAsistio);
   const dias7 = Array.from({ length: 7 }, (_, i) => isoMas(hoyIso, i));
   const semana = turnos.filter(t => dias7.includes(t.fecha));
-  const ingreso = semana.reduce((s, t) => s + montoEfectivo(t), 0);
+  // Lo que falta cobrar: precio menos la seña que ya entró
+  const señasSemana = semana.reduce((s, t) => s + montoSeña(t), 0);
+  const ingreso = semana.reduce((s, t) => s + Math.max(0, montoEfectivo(t) - montoSeña(t)), 0);
 
   // ocupación: minutos reservados sobre minutos de atención (sin días bloqueados completos)
   let abiertos = 0, ocupados = 0;
@@ -4503,7 +4547,7 @@ function renderResumen() {
     <button type="button" class="stat${pendientes.length ? ' hi' : ''}" onclick="irAPendientes()">
       <span class="label">Señas pendientes</span><span class="value">${pendientes.length}</span><span class="link">Ver pendientes</span>
     </button>
-    <div class="stat"><span class="label">Ingreso estimado · 7 días</span><span class="value">${fPeso(ingreso)}</span></div>
+    <div class="stat"><span class="label">A cobrar · 7 días</span><span class="value">${fPeso(ingreso)}</span>${señasSemana ? `<span class="sub">${fPeso(señasSemana)} ya cobrados en señas</span>` : ''}</div>
     <div class="stat"><span class="label">Ocupación · 7 días</span><span class="value">${ocupacion}%</span></div>`;
 
   document.getElementById('rs-hoy').innerHTML = deHoy.length === 0
